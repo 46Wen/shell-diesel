@@ -32,19 +32,49 @@ def is_shell(rotulo):
     return 'SHELL' in r and 'EXPRESS' not in r
 
 
+# The ministry's ids for the two diesels: Gasóleo A habitual and Gasóleo Premium
+PRODUCTS = {'4': 'Precio Gasoleo A', '5': 'Precio Gasoleo Premium'}
+AGENTS = [
+    'shell-diesel (github.com/46Wen/shell-diesel; personal fuel price page)',
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36',
+]
+
+
+def get(url, agent):
+    req = urllib.request.Request(url, headers={
+        'Accept': 'application/json', 'Accept-Language': 'es-ES,es;q=0.9', 'User-Agent': agent})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        return json.loads(r.read().decode('utf-8-sig'))
+
+
+def by_product(agent):
+    """The same list from the smaller per-product queries, joined: what the full one gives for the two diesels."""
+    rows = {}
+    fecha = None
+    for pid, field in PRODUCTS.items():
+        raw = get(URL + 'FiltroProducto/' + pid, agent)
+        fecha = fecha or raw.get('Fecha')
+        for s in raw.get('ListaEESSPrecio') or []:
+            row = rows.setdefault(s.get('IDEESS'), dict(s))
+            row[field] = s.get('PrecioProducto', '')
+    return {'Fecha': fecha, 'ListaEESSPrecio': list(rows.values())}
+
+
 def fetch():
-    req = urllib.request.Request(URL, headers={
-        'Accept': 'application/json',
-        'User-Agent': 'shell-diesel (github.com/46Wen/shell-diesel; personal fuel price page)',
-    })
+    """The full list; when the service answers with errors (503 for days in December 2026), other ways in turn."""
+    ways = [(n, a) for a in AGENTS for n in ('full', 'by product')]
     last = None
-    for attempt in range(4):
-        try:
-            with urllib.request.urlopen(req, timeout=120) as r:
-                return json.loads(r.read().decode('utf-8-sig'))
-        except Exception as e:  # the service is sometimes briefly unavailable (503)
-            last = e
-            time.sleep(15 * (attempt + 1))
+    for attempt in range(3):
+        for name, agent in ways:
+            try:
+                raw = get(URL, agent) if name == 'full' else by_product(agent)
+                print('downloaded (%s, agent %d, try %d)' % (name, AGENTS.index(agent) + 1, attempt + 1))
+                return raw
+            except Exception as e:  # the service is sometimes unavailable (503)
+                last = e
+                print('%s, agent %d: %s' % (name, AGENTS.index(agent) + 1, e))
+                time.sleep(5)
+        time.sleep(30 * (attempt + 1))
     raise SystemExit('could not download the prices: %s' % last)
 
 

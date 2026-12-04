@@ -85,6 +85,27 @@
   .acts2 a { flex: 1; text-align: center; font-size: 15px; text-decoration: none; padding: 10px; border-radius: 10px; }
   .waze2 { background: var(--card2); color: #33ccff; border: 1px solid #33ccff; font-weight: 700; }
   .note { font-size: 12px; color: var(--dim); margin-top: 6px; }
+  .datarow { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+  .datarow .sub { margin: 0; }
+  .refresh { flex: none; font-size: 14px; padding: 8px 12px; }
+  .refinfo { font-size: 13px; color: var(--dim); margin: -8px 0 12px; }
+  .refinfo a { color: var(--blue); }
+  .price .was { font-size: 12px; color: var(--dim); text-decoration: line-through; }
+  .disc { font-size: 12px; color: var(--green); margin-top: 2px; }
+  .disc.station { color: var(--yellow); }
+  .disc.none { color: var(--dim); }
+  .tools { display: flex; gap: 8px; margin-top: 8px; }
+  .tools button { flex: 1; background: var(--card2); color: var(--dim); border: 1px solid var(--line); font-size: 14px; padding: 8px; }
+  .tools button.on { color: var(--yellow); border-color: var(--yellow); }
+  .editor { display: none; background: var(--card2); border-radius: 10px; padding: 10px; margin-top: 8px; }
+  .editor.show { display: block; }
+  .editor .seg { background: var(--bg); margin-bottom: 8px; }
+  .editor .seg button { font-size: 13px; }
+  .editor .row input { flex: 1; }
+  .mine { border-bottom: 1px solid var(--line); padding: 10px 0; }
+  .mine:last-child { border-bottom: 0; padding-bottom: 0; }
+  .mine:first-of-type { padding-top: 4px; }
+  .tag { font-size: 12px; color: var(--yellow); margin-left: 6px; }
   .foot { color: var(--dim); font-size: 12px; text-align: center; margin-top: 18px; }
   .foot a { color: var(--dim); }
 </style>
@@ -92,7 +113,16 @@
 <body>
 <main>
   <h1><span class="logo"></span>顺路最便宜的 Shell 柴油</h1>
-  <div class="sub" id="dataInfo">正在读取油价…</div>
+  <div class="datarow">
+    <div class="sub" id="dataInfo">正在读取油价…</div>
+    <button class="btn refresh" id="refreshBtn">🔄 刷新油价</button>
+  </div>
+  <div class="refinfo" id="refreshInfo"></div>
+
+  <div class="card" id="mineCard" style="display:none">
+    <label class="t">⭐ 我的加油站</label>
+    <div id="mine"></div>
+  </div>
 
   <div class="card">
     <label class="t">出发地</label>
@@ -145,10 +175,15 @@
       </div>
       <div class="note">"附近范围"只用于不设目的地时：在这个距离内找加油站。</div>
       <div class="gap"></div>
-      <label class="t">车辆地址（Tailscale，选填）</label>
-      <div class="row"><input type="text" id="carUrl" placeholder="http://100.65.114.20:8473" autocapitalize="off" autocorrect="off" spellcheck="false">
-        <button class="btn" id="carBtn">读取</button></div>
-      <div class="note">填车机的 Tailscale 地址，点"读取"：页面会跳到车机，读完油量和油耗再跳回来（手机需要开着 Tailscale，车机需要通电联网）。</div>
+      <label class="t">Lidl Plus 折扣 (%)</label>
+      <input type="number" id="lidl" min="0" max="20" step="0.01" inputmode="decimal">
+      <div class="note">没有自己折扣的 Shell 都按这个算（Lidl Plus 只在 Shell 能用，和加油站自己的折扣不能叠加）。每个加油站的折扣可以点它下面的"✏️ 折扣"单独改。</div>
+      <div class="gap"></div>
+      <label class="t">GitHub 令牌（选填，用于"刷新油价"）</label>
+      <input type="password" id="ghToken" placeholder="github_pat_…" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off">
+      <div class="note">有令牌："刷新油价"直接在后台运行更新，完成后自动载入新油价。没有令牌：会打开 GitHub 页面，你点一下 Run workflow，页面会自动关掉并在这里等结果。
+        令牌在 <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener" style="color:var(--blue)">GitHub → Fine-grained token</a> 创建：
+        Repository access 只选 <b>shell-diesel</b>，Permissions → <b>Actions: Read and write</b>。令牌只存在这台手机上。</div>
     </details>
   </div>
 
@@ -157,7 +192,7 @@
   <div id="out"></div>
 
   <div class="foot">
-    油价：西班牙工业部 Geoportal de Gasolineras（官方牌价，不含 ClubSmart 折扣）。<br>
+    油价：西班牙工业部 Geoportal de Gasolineras（官方牌价），已减去你设的折扣（默认 Móstoles Glorieta de los Jazmines 6,15 % Mi Energía DISA，其余 4 % Lidl Plus）。<br>
     地址搜索 © OpenStreetMap（Nominatim），路线 © OSRM。
   </div>
 </main>
@@ -211,13 +246,13 @@ const CORE = (() => {
    * origin->dest, [0][k] origin->cand k, [k][0] cand k->dest; the drive is the detour (seconds, metres).
    * Without one (table.durations has the origin's row only: [0][k] origin->cand k), the drive is getting there.
    */
-  function rank(cands, table, fuel, o) {
+  function rank(cands, table, fuel, o, priceOf) {
     const D = table.durations, M = table.distances, withDest = D.length > 1;
     const direct = withDest ? { s: D[0][0], m: M[0][0] } : null;
     const litres = Math.max(0, o.tank * (1 - o.pct / 100));
     const rows = [];
     cands.forEach((s, i) => {
-      const k = i + 1, price = s[fuel];
+      const k = i + 1, price = priceOf ? priceOf(s, fuel) : s[fuel];
       if (!(price > 0)) return;                                    // no such fuel there
       const toS = D[0][k], toSm = M[0][k];
       if (toS == null || toSm == null) return;                     // no route
@@ -301,7 +336,19 @@ const CORE = (() => {
   function fullAddress(s) {
     return [nice(s.a), [s.cp, nice(s.mun || s.loc)].filter(Boolean).join(' '), nice(s.prov)].filter(Boolean).join(', ');
   }
-  return { km, kmToLine, nearRoute, nearPoint, rank, nice, fullAddress, parseHours, hoursAt };
+  /**
+   * The discount at a station: its own one (saved on the phone, else the default for that station), else Lidl Plus.
+   * Lidl Plus and a station's own discount never add up. -> { kind: 'lidl'|'station'|'none', pct, label, custom }
+   */
+  function discount(s, saved, defaults, lidlPct) {
+    const own = saved && saved[s.id], o = own || (defaults && defaults[s.id]) || { kind: 'lidl' };
+    if (o.kind === 'none') return { kind: 'none', pct: 0, label: '无折扣', custom: !!own };
+    if (o.kind === 'station') return { kind: 'station', pct: +o.pct || 0, label: o.label || '本站折扣', custom: !!own };
+    return { kind: 'lidl', pct: +lidlPct || 0, label: 'Lidl Plus', custom: !!own };
+  }
+  /** The list price less the discount, to a tenth of a cent: 1.594 at 6.15 % -> 1.496. */
+  const net = (price, pct) => (price > 0 ? Math.round(price * (1 - pct / 100) * 10000) / 10000 : 0);
+  return { km, kmToLine, nearRoute, nearPoint, rank, nice, fullAddress, parseHours, hoursAt, discount, net };
 })();
 if (typeof module !== 'undefined') module.exports = CORE;
 </script>
@@ -312,30 +359,127 @@ if (typeof module !== 'undefined') module.exports = CORE;
   const $ = (id) => document.getElementById(id);
   const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
   const OSRM = 'https://router.project-osrm.org';
-  const DEF = { fuel: 'ga', pct: 25, tank: 59, cons: 6.5, radius: 25, mode: 'dest', carUrl: '' };
+  const REPO = '46Wen/shell-diesel', WORKFLOW = 'update.yml';
+  const API = 'https://api.github.com/repos/' + REPO;
+  const ACTIONS_PAGE = 'https://github.com/' + REPO + '/actions/workflows/' + WORKFLOW;
+  const DEF = { fuel: 'ga', pct: 25, tank: 59, cons: 6.5, radius: 25, mode: 'dest', lidl: 4 };
+  // stations with a discount of their own (Lidl Plus is not taken there); every other Shell: Lidl Plus
+  const DEF_DISC = {
+    '16447': { kind: 'station', pct: 6.15, label: 'Mi Energía DISA' },          // Móstoles, Glorieta de los Jazmines
+    '14667': { kind: 'station', pct: 4, label: '本站折扣（不收 Lidl）' },       // Leganés, Severo Ochoa: % not known yet
+  };
   const CORRIDOR_KM = 8;          // with a destination: stations at most this far from the route are looked at
-  const st = { data: null, from: null, to: null, fuel: DEF.fuel, mode: DEF.mode, favs: [], last: null };
+  const st = { data: null, byId: {}, from: null, to: null, fuel: DEF.fuel, mode: DEF.mode, favs: [], mine: [], disc: {}, last: null };
 
-  // ---- settings and favourite places, remembered on this phone ----
+  // ---- settings, favourite places and stations, discounts: remembered on this phone ----
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem('shellDiesel') || '{}') || {}; } catch (e) { saved = {}; }
+  try { localStorage.removeItem('shellDieselCar'); } catch (e) { /* the car's last reading: not used any more */ }
   const opt = Object.assign({}, DEF, saved);
   st.fuel = opt.fuel === 'gp' ? 'gp' : 'ga';
   st.mode = opt.mode === 'none' ? 'none' : 'dest';
   st.favs = Array.isArray(saved.favs) ? saved.favs.filter((f) => f && isFinite(f.lat) && isFinite(f.lon) && f.name) : [];
+  st.mine = Array.isArray(saved.mine) ? saved.mine.filter((x) => typeof x === 'string') : [];
+  st.disc = saved.disc && typeof saved.disc === 'object' ? saved.disc : {};
   $('fuelPct').value = opt.pct; $('tank').value = opt.tank; $('cons').value = opt.cons; $('radius').value = opt.radius;
-  $('carUrl').value = opt.carUrl || '';
+  $('lidl').value = opt.lidl;
+  try { $('ghToken').value = localStorage.getItem('shellDieselGh') || ''; } catch (e) { /* not kept */ }
   if (saved.to) { st.to = saved.to; $('toQ').value = saved.to.label; }
   function readOpts() {
     const n = (id, d, lo, hi) => { const v = parseFloat($(id).value); return isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d; };
     return { pct: n('fuelPct', DEF.pct, 0, 100), tank: n('tank', DEF.tank, 20, 120),
-      cons: n('cons', DEF.cons, 2, 20), radius: n('radius', DEF.radius, 5, 80) };
+      cons: n('cons', DEF.cons, 2, 20), radius: n('radius', DEF.radius, 5, 80), lidl: n('lidl', DEF.lidl, 0, 20) };
   }
   function save() {
     try {
       localStorage.setItem('shellDiesel', JSON.stringify(Object.assign(readOpts(),
-        { fuel: st.fuel, mode: st.mode, to: st.to, favs: st.favs, carUrl: $('carUrl').value.trim() })));
+        { fuel: st.fuel, mode: st.mode, to: st.to, favs: st.favs, mine: st.mine, disc: st.disc })));
     } catch (e) { /* private mode: nothing kept */ }
+  }
+
+  // ---- prices after the discount ----
+  const discOf = (s) => CORE.discount(s, st.disc, DEF_DISC, readOpts().lidl);
+  const priceOf = (s, f) => CORE.net(s[f], discOf(s).pct);
+  const pctTxt = (p) => String(+p.toFixed(2)).replace('.', ',') + ' %';
+  function discLine(s) {
+    const d = discOf(s);
+    if (d.kind === 'none') return '<div class="disc none">无折扣' + (d.custom ? '（你设的）' : '') + '</div>';
+    return '<div class="disc ' + d.kind + '">−' + pctTxt(d.pct) + ' ' + esc(d.label) + (d.custom ? '（你设的）' : '') + '</div>';
+  }
+  function priceBox(s, f) {
+    const list = s[f], p = priceOf(s, f);
+    if (!(list > 0)) return '<div class="price"><div class="u">没有这种油</div></div>';
+    return '<div class="price"><div class="p">' + p.toFixed(3) + '</div><div class="u">€ / 升</div>' +
+      (p !== list ? '<div class="was">' + list.toFixed(3) + '</div>' : '') + '</div>';
+  }
+  /** The ⭐ and ✏️ buttons under a station, and its discount editor (hidden until ✏️). */
+  function tools(s) {
+    const d = discOf(s), on = st.mine.includes(s.id), k = d.kind;
+    const seg = [['lidl', 'Lidl Plus'], ['station', '本站折扣'], ['none', '没有折扣']]
+      .map(([v, t]) => '<button data-act="kind" data-k="' + v + '" class="' + (k === v ? 'on' : '') + '">' + t + '</button>').join('');
+    return '<div class="tools"><button data-act="fav" data-id="' + esc(s.id) + '" class="' + (on ? 'on' : '') + '">' + (on ? '⭐ 已收藏' : '☆ 收藏') + '</button>' +
+      '<button data-act="edit">✏️ 折扣</button></div>' +
+      '<div class="editor" data-id="' + esc(s.id) + '" data-k="' + k + '"><div class="seg">' + seg + '</div>' +
+      '<div class="row"><input type="number" class="dpct" min="0" max="30" step="0.01" inputmode="decimal" value="' +
+      (k === 'station' ? d.pct : '') + '" placeholder="本站折扣 %"' + (k === 'station' ? '' : ' disabled') + '>' +
+      '<button class="btn" data-act="dsave">保存</button><button class="btn" data-act="dreset">默认</button></div>' +
+      '<div class="note">加油站自己的折扣（例如 Mi Energía DISA）不能和 Lidl Plus 一起用。</div></div>';
+  }
+  function onTools(e) {
+    const b = e.target.closest('button[data-act]');
+    if (!b) return;
+    const act = b.dataset.act, card = b.closest('.st, .mine');
+    if (act === 'copy') return copy(b);
+    if (act === 'fav') {
+      const id = b.dataset.id;
+      st.mine = st.mine.includes(id) ? st.mine.filter((x) => x !== id) : st.mine.concat(id);
+      save(); repaint(); return;
+    }
+    if (act === 'edit') { card.querySelector('.editor').classList.toggle('show'); return; }
+    const ed = b.closest('.editor');
+    if (!ed) return;
+    if (act === 'kind') {
+      ed.dataset.k = b.dataset.k;
+      ed.querySelectorAll('[data-act=kind]').forEach((x) => x.classList.toggle('on', x === b));
+      const inp = ed.querySelector('.dpct');
+      inp.disabled = b.dataset.k !== 'station';
+      if (!inp.disabled) inp.focus();
+      return;
+    }
+    const id = ed.dataset.id;
+    if (act === 'dreset') { delete st.disc[id]; save(); repaint(); return; }
+    if (act === 'dsave') {
+      const k = ed.dataset.k;
+      if (k === 'station') {
+        const v = parseFloat(String(ed.querySelector('.dpct').value).replace(',', '.'));
+        if (!(v >= 0 && v <= 30)) { ed.querySelector('.dpct').focus(); return; }
+        st.disc[id] = { kind: 'station', pct: v, label: (DEF_DISC[id] && DEF_DISC[id].kind === 'station' && DEF_DISC[id].label) || '本站折扣' };
+      } else st.disc[id] = { kind: k };
+      save(); repaint();
+    }
+  }
+  $('out').addEventListener('click', onTools);
+  $('mine').addEventListener('click', onTools);
+  function repaint() { paintMine(); if (st.last) render(); }
+
+  // ---- my stations (⭐) ----
+  function paintMine() {
+    const box = $('mine'), f = st.fuel;
+    $('mineCard').style.display = st.mine.length ? '' : 'none';
+    if (!st.mine.length) { box.innerHTML = ''; return; }
+    if (!st.data) { box.innerHTML = '<div class="msg">正在读取油价…</div>'; return; }
+    const list = st.mine.map((id) => st.byId[id] || { id, missing: true });
+    list.sort((a, b) => (a.missing ? 1e9 : priceOf(a, f) || 1e9) - (b.missing ? 1e9 : priceOf(b, f) || 1e9));
+    box.innerHTML = list.map((s) => {
+      if (s.missing) return '<div class="mine"><div class="note">这个加油站（' + esc(s.id) + '）不在最新数据里了</div>' +
+        '<div class="tools"><button data-act="fav" data-id="' + esc(s.id) + '" class="on">⭐ 取消收藏</button></div></div>';
+      const addr = CORE.fullAddress(s), o = openState(s, 0);
+      return '<div class="mine"><div class="top"><div><span class="name">' + esc(CORE.nice(s.n)) + ' · ' + esc(CORE.nice(s.mun || s.loc)) + '</span>' +
+        '<div class="addr">' + esc(addr) + '</div>' + discLine(s) + '</div>' + priceBox(s, f) + '</div>' +
+        '<div class="hours ' + o.cls + '" style="margin:8px 0">' + o.text + '</div>' +
+        '<div class="acts"><button class="copy" data-act="copy" data-addr="' + esc(addr) + '">复制地址</button>' +
+        '<a class="waze" href="' + waze(s) + '" target="_blank" rel="noopener">Waze 导航过去</a></div>' + tools(s) + '</div>';
+    }).join('');
   }
 
   // ---- destination or nearby ----
@@ -382,7 +526,7 @@ if (typeof module !== 'undefined') module.exports = CORE;
     showPicked('to'); save(); paintFavs();
   });
 
-  // ---- fuel type and tank ----
+  // ---- fuel type, tank, Lidl ----
   function paintFuel() {
     document.querySelectorAll('#fuelSeg button').forEach((b) => b.classList.toggle('on', b.dataset.f === st.fuel));
     const o = readOpts(), lit = Math.max(0, o.tank * (1 - o.pct / 100));
@@ -390,85 +534,100 @@ if (typeof module !== 'undefined') module.exports = CORE;
     $('litTxt').textContent = lit.toFixed(0) + ' 升';
   }
   document.querySelectorAll('#fuelSeg button').forEach((b) => b.addEventListener('click', () => {
-    st.fuel = b.dataset.f; paintFuel(); save(); if (st.last) render();
+    st.fuel = b.dataset.f; paintFuel(); save(); repaint();
   }));
   ['fuelPct', 'tank', 'cons'].forEach((id) => $(id).addEventListener('input', () => { paintFuel(); save(); if (st.last) render(); }));
+  $('lidl').addEventListener('input', () => { save(); repaint(); });
   $('radius').addEventListener('change', save);
-
-  // ---- the car (Fuel Link on the head unit, over the tailnet): fuel left and consumption ----
-  function carBase() {
-    let u = $('carUrl').value.trim().replace(/\/+$/, '');
-    if (u && !/^https?:\/\//.test(u)) u = 'https://' + u;
-    return u;
-  }
-  /** A reading on the page: litres, l/100km, when the car had it, the car's clock then (ms). */
-  function applyCar(d, how) {
-    const info = $('carInfo');
-    if (d.litres == null) { info.innerHTML = '🚗 车机连上了，但还没收到油量（车刚启动时等几秒再点"读取"）'; return; }
-    const o = readOpts();
-    $('fuelPct').value = Math.max(0, Math.min(100, Math.round(d.litres / o.tank * 100)));
-    if (d.l100km > 0) $('cons').value = d.l100km;
-    const ago = d.at && d.now ? Math.max(0, Math.round((d.now - d.at) / 60000)) : null;
-    info.innerHTML = '🚗 来自车辆：剩 <b>' + d.litres + ' 升</b>' + (d.l100km > 0 ? ' · 油耗 <b>' + d.l100km + '</b> L/100km' : '') +
-      (ago != null ? ' · ' + (ago < 1 ? '刚刚' : ago + ' 分钟前') : '') + (how ? ' · ' + how : '');
-    paintFuel(); save(); if (st.last) render();
-  }
-  async function readCar(quiet) {
-    const base = carBase(), info = $('carInfo');
-    if (!base) { info.textContent = ''; return; }
-    if (/^http:\/\//.test(base)) {
-      // plain http (no "tailscale serve"): an https page can't fetch it, so go there and come back with the reading
-      if (quiet) return;
-      info.textContent = '🚗 正在跳到车机读取…';
-      location.href = base + '/go?to=' + encodeURIComponent(location.href.split('#')[0]);
-      return;
-    }
-    if (!quiet) info.textContent = '🚗 正在读取车辆数据…';
-    const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = setTimeout(() => ctl && ctl.abort(), 5000);
-    try {
-      const r = await fetch(base + '/fuel', { cache: 'no-store', signal: ctl ? ctl.signal : undefined });
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      applyCar(await r.json());
-    } catch (e) {
-      info.innerHTML = '🚗 连不上车辆（车机没通电联网，或手机没开 Tailscale），先用手动数值';
-    } finally { clearTimeout(timer); }
-  }
-  /** Back from the car (Fuel Link's /go): #car=<litres>,<l100km>,<at>,<now>; kept, and the hash taken off the address. */
-  function fromHash() {
-    const m = /^#car=([^&]*)/.exec(location.hash || '');
-    let d = null;
-    if (m) {
-      const v = decodeURIComponent(m[1]).split(',').map((x) => (x === '' ? null : Number(x)));
-      d = { litres: v[0], l100km: v[1], at: v[2], now: v[3], got: Date.now() };
-      try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { location.hash = ''; }
-      try { localStorage.setItem('shellDieselCar', JSON.stringify(d)); } catch (e) { /* not kept */ }
-      applyCar(d);
-      return true;
-    }
-    // no new reading: show the last one kept, with its age
-    try { d = JSON.parse(localStorage.getItem('shellDieselCar') || 'null'); } catch (e) { d = null; }
-    if (d && d.litres != null && /^http:\/\//.test(carBase())) {
-      const age = Math.round((Date.now() - d.got) / 60000);
-      applyCar({ litres: d.litres, l100km: d.l100km, at: d.at, now: d.now + (Date.now() - d.got) }, '点"读取"更新');
-      if (age > 30) $('carInfo').innerHTML += ' <span class="err">（' + (age < 120 ? age + ' 分钟' : Math.round(age / 60) + ' 小时') + '前读的）</span>';
-      return true;
-    }
-    return false;
-  }
-  $('carBtn').addEventListener('click', () => { save(); readCar(false); });
-  $('carUrl').addEventListener('change', save);
+  $('ghToken').addEventListener('change', () => {
+    try { const t = $('ghToken').value.trim(); if (t) localStorage.setItem('shellDieselGh', t); else localStorage.removeItem('shellDieselGh'); } catch (e) { /* not kept */ }
+  });
 
   // ---- the prices ----
+  function useData(d) {
+    st.data = d; st.byId = {};
+    d.stations.forEach((s) => { st.byId[s.id] = s; });
+    const age = (Date.now() / 1000 - (d.updated || 0)) / 3600;
+    $('dataInfo').innerHTML = '油价时间：' + esc(d.fecha || '?') + ' · ' + d.stations.length + ' 个 Shell 站' +
+      (age > 6 ? ' <span class="err">· 已 ' + Math.round(age) + ' 小时未更新</span>' : '');
+    repaint();
+  }
   fetch('data/shell.json', { cache: 'no-cache' }).then((r) => {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return r.json();
-  }).then((d) => {
-    st.data = d;
-    const age = (Date.now() / 1000 - (d.updated || 0)) / 3600;
-    $('dataInfo').innerHTML = '油价时间：' + esc(d.fecha || '?') + ' · ' + d.stations.length + ' 个 Shell 站（不含 Express）' +
-      (age > 6 ? ' <span class="err">· 数据已 ' + Math.round(age) + ' 小时未更新</span>' : '');
-  }).catch((e) => { $('dataInfo').innerHTML = '<span class="err">读不到油价数据（' + esc(e.message) + '）</span>'; });
+  }).then(useData).catch((e) => { $('dataInfo').innerHTML = '<span class="err">读不到油价数据（' + esc(e.message) + '）</span>'; });
+
+  // ---- refresh: run the GitHub Action that downloads the ministry's prices, wait for it, load what it saved ----
+  const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  function gh(path, init) {
+    const token = $('ghToken').value.trim();
+    const h = Object.assign({ Accept: 'application/vnd.github+json' }, (init && init.headers) || {});
+    if (token) h.Authorization = 'Bearer ' + token;
+    return fetch(API + path, Object.assign({ cache: 'no-store' }, init || {}, { headers: h }));
+  }
+  /** The newest run of the workflow started by hand at or after since (ms), or null. */
+  async function newRun(since) {
+    const r = await gh('/actions/workflows/' + WORKFLOW + '/runs?event=workflow_dispatch&per_page=5');
+    if (!r.ok) throw new Error(r.status === 403 ? 'GitHub 限制了查询次数，过几分钟再试' : 'GitHub HTTP ' + r.status);
+    const runs = (await r.json()).workflow_runs || [];
+    return runs.find((x) => Date.parse(x.created_at) >= since) || null;
+  }
+  async function refresh() {
+    const btn = $('refreshBtn'), info = $('refreshInfo');
+    const say = (h) => { info.innerHTML = h; };
+    btn.disabled = true;
+    const since = Date.now() - 15000, token = $('ghToken').value.trim();
+    let win = null;
+    try {
+      if (token) {
+        say('正在启动更新…');
+        const r = await gh('/actions/workflows/' + WORKFLOW + '/dispatches', { method: 'POST', body: JSON.stringify({ ref: 'main' }),
+          headers: { 'Content-Type': 'application/json' } });
+        if (r.status === 401) throw new Error('令牌无效或已过期（更多设置 → GitHub 令牌）');
+        if (r.status === 403 || r.status === 404) throw new Error('令牌没有权限：需要只给 shell-diesel 仓库的 Actions: Read and write');
+        if (r.status !== 204) throw new Error('GitHub HTTP ' + r.status);
+      } else {
+        win = window.open(ACTIONS_PAGE, '_blank');
+        say('在打开的 GitHub 页面点 <b>Run workflow</b> → <b>Run workflow</b>，点完它会自动关掉。' +
+          (win ? '' : ' <a href="' + ACTIONS_PAGE + '" target="_blank" rel="noopener">打开 GitHub</a>') +
+          '<br>想一键刷新：在"更多设置"里填 GitHub 令牌。');
+      }
+      // wait for the run to show up (with no token: until you press the button on GitHub, up to 5 minutes)
+      let run = null;
+      const waitUntil = Date.now() + (token ? 60000 : 300000);
+      while (!run && Date.now() < waitUntil) {
+        await sleep(token ? 4000 : 8000);
+        run = await newRun(since);
+      }
+      if (!run) throw new Error(token ? 'GitHub 没有开始运行，过一会再试' : '没看到你在 GitHub 点 Run workflow（等了 5 分钟）');
+      if (win) { try { win.close(); } catch (e) { /* closed already */ } win = null; }
+      // wait for it to finish (it retries the ministry for up to about 6 minutes)
+      const t0 = Date.parse(run.created_at), endBy = Date.now() + 15 * 60000;
+      while (run.status !== 'completed' && Date.now() < endBy) {
+        say('正在下载最新油价… ' + dur2((Date.now() - t0) / 1000) + '（在后台运行，可以继续用页面）');
+        await sleep(token ? 5000 : 12000);
+        const r = await gh('/actions/runs/' + run.id);
+        if (r.ok) run = await r.json();
+      }
+      if (run.status !== 'completed') throw new Error('更新还在运行，稍后再点一次刷新');
+      if (run.conclusion !== 'success') {
+        say('<span class="err">更新失败：工业部的服务器没有响应。稍后再试。</span> <a href="' + esc(run.html_url) + '" target="_blank" rel="noopener">查看详情</a>');
+        return;
+      }
+      // the new file straight from the repository (GitHub Pages takes another minute to publish it)
+      say('下载完成，正在载入…');
+      const r = await gh('/contents/data/shell.json?ref=main', { headers: { Accept: 'application/vnd.github.raw+json' } });
+      if (!r.ok) throw new Error('读不到新数据（GitHub HTTP ' + r.status + '）');
+      useData(await r.json());
+      say('<span style="color:var(--green)">✓ 已更新</span>');
+      setTimeout(() => { if (/已更新/.test(info.textContent)) say(''); }, 8000);
+    } catch (e) {
+      if (win) { try { win.close(); } catch (x) { /* closed already */ } }
+      say('<span class="err">' + esc(e.message) + '</span>');
+    } finally { btn.disabled = false; }
+  }
+  const dur2 = (s) => { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+  $('refreshBtn').addEventListener('click', refresh);
 
   // ---- places ----
   function showPicked(which) {
@@ -528,12 +687,16 @@ if (typeof module !== 'undefined') module.exports = CORE;
     if (!r.ok || j.code !== 'Ok') throw new Error('路线服务出错（' + (j.message || j.code || ('HTTP ' + r.status)) + '）');
     return j;
   }
-  /** The cheapest stations of each fuel type among list, each once, so switching the type needs no new request. */
+  /**
+   * The cheapest stations (after the discount) of each fuel type among list, each once, so switching the type needs no
+   * new request; my stations (⭐) are always added, so they are always shown with their real detour.
+   */
   function pickCands(list, perFuel) {
     const seen = {}, cands = [];
-    ['ga', 'gp'].forEach((f) => list.filter((x) => x[f] > 0).sort((a, b) => a[f] - b[f]).forEach((x) => {
+    ['ga', 'gp'].forEach((f) => list.filter((x) => x[f] > 0).sort((a, b) => priceOf(a, f) - priceOf(b, f)).forEach((x) => {
       if (!seen[x.id] && cands.filter((c) => c[f] > 0).length < perFuel) { seen[x.id] = true; cands.push(x); }
     }));
+    st.mine.forEach((id) => { const s = st.byId[id]; if (s && !seen[id]) { seen[id] = true; cands.push(s); } });
     return cands;
   }
   async function go() {
@@ -598,49 +761,50 @@ if (typeof module !== 'undefined') module.exports = CORE;
     if (now.always) return { cls: 'ok', text: '🟢 24 小时营业', rank: 0 };
     const arrive = Math.round(arriveS / 60);
     if (now.open) {
-      if (now.mins <= arrive) return { cls: 'no', text: '🔴 营业中，但你到之前就关门了（' + dur(now.mins) + '后关门，开过去要 ' + dur(arrive) + '）', rank: 2 };
-      if (now.mins - arrive < 30) return { cls: 'warn', text: '🟠 营业中 · ' + dur(now.mins) + '后关门（到站后只剩 ' + dur(now.mins - arrive) + '）', rank: 0 };
+      if (arrive && now.mins <= arrive) return { cls: 'no', text: '🔴 营业中，但你到之前就关门了（' + dur(now.mins) + '后关门，开过去要 ' + dur(arrive) + '）', rank: 2 };
+      if (now.mins - arrive < 30) return { cls: 'warn', text: '🟠 营业中 · ' + dur(now.mins) + '后关门' + (arrive ? '（到站后只剩 ' + dur(now.mins - arrive) + '）' : ''), rank: 0 };
       return { cls: 'ok', text: '🟢 营业中 · 还有 ' + dur(now.mins) + '关门', rank: 0 };
     }
     if (now.mins === Infinity) return { cls: 'no', text: '🔴 已关门', rank: 2 };
-    if (now.mins <= arrive) return { cls: 'warn', text: '🟠 现在关着，' + dur(now.mins) + '后开门，你到的时候已经开了', rank: 0 };
+    if (arrive && now.mins <= arrive) return { cls: 'warn', text: '🟠 现在关着，' + dur(now.mins) + '后开门，你到的时候已经开了', rank: 0 };
     return { cls: 'no', text: '🔴 已关门 · ' + dur(now.mins) + '后开门', rank: 2 };
   }
   const dur = (m) => m < 60 ? m + ' 分钟' : Math.floor(m / 60) + ' 小时' + (m % 60 ? ' ' + (m % 60) + ' 分' : '');
   function render() {
     const L = st.last, o = readOpts(), fuel = st.fuel;
-    const res = CORE.rank(L.cands, L.table, fuel, o);
+    const res = CORE.rank(L.cands, L.table, fuel, o, priceOf);
     const fname = fuel === 'gp' ? 'Diésel premium' : 'Diésel normal';
     const head = L.withDest
-      ? '<div class="route">直达目的地：' + (L.route.distance / 1000).toFixed(1) + ' 公里 · ' + mins(L.route.duration) + ' · ' + fname + ' · 加 ' + res.litres.toFixed(0) + ' 升</div>'
-      : '<div class="route">从当前位置出发，' + o.radius + ' 公里内 · ' + fname + ' · 加 ' + res.litres.toFixed(0) + ' 升</div>';
+      ? '<div class="route">直达目的地：' + (L.route.distance / 1000).toFixed(1) + ' 公里 · ' + mins(L.route.duration) + ' · ' + fname + ' · 加 ' + res.litres.toFixed(0) + ' 升 · 价格已减折扣</div>'
+      : '<div class="route">从当前位置出发，' + o.radius + ' 公里内 · ' + fname + ' · 加 ' + res.litres.toFixed(0) + ' 升 · 价格已减折扣</div>';
     const out = $('out');
     if (!res.rows.length) { out.innerHTML = head + '<div class="msg">没有找到有 ' + fname + ' 的 Shell 站</div>'; return; }
     res.rows.forEach((r) => { r.open = openState(r.s, r.toS); });
-    const rows = res.rows.slice().sort((a, b) => a.open.rank - b.open.rank || a.total - b.total).slice(0, 10);
+    const sorted = res.rows.slice().sort((a, b) => a.open.rank - b.open.rank || a.total - b.total);
+    // the best 10, and my stations (⭐) wherever they come
+    const rows = sorted.filter((r, i) => i < 10 || st.mine.includes(r.s.id));
     const best = rows[0].total;
     out.innerHTML = head + rows.map((r, i) => {
-      const s = r.s, addr = CORE.fullAddress(s);
+      const s = r.s, addr = CORE.fullAddress(s), n = sorted.indexOf(r) + 1;
       const more = i ? '<div class="save">比第 1 名多花 ' + eur(r.total - best) + '</div>' : '';
       const facts = L.withDest
         ? fact('绕路', '+' + mins(r.detS) + ' · +' + (r.detM / 1000).toFixed(1) + ' 公里') + fact('加满', eur(r.fill)) + fact('绕路油费', eur(r.driveCost))
         : fact('开过去', mins(r.toS) + ' · ' + (r.toSm / 1000).toFixed(1) + ' 公里') + fact('加满', eur(r.fill)) + fact('路上油费', eur(r.driveCost));
       const nav = L.withDest
-        ? '<div class="acts"><button class="copy" data-addr="' + esc(addr) + '">复制地址</button>' +
+        ? '<div class="acts"><button class="copy" data-act="copy" data-addr="' + esc(addr) + '">复制地址</button>' +
           '<a class="waze" href="' + waze(s) + '" target="_blank" rel="noopener">① Waze 去加油站</a></div>' +
           '<div class="acts2"><a class="waze2" href="' + waze(L.to) + '" target="_blank" rel="noopener">② 加完油：Waze 去目的地</a></div>'
-        : '<div class="acts"><button class="copy" data-addr="' + esc(addr) + '">复制地址</button>' +
+        : '<div class="acts"><button class="copy" data-act="copy" data-addr="' + esc(addr) + '">复制地址</button>' +
           '<a class="waze" href="' + waze(s) + '" target="_blank" rel="noopener">Waze 导航过去</a></div>';
       return '<div class="st' + (i ? '' : ' best') + (r.open.rank === 2 ? ' closed' : '') + '">' +
-        '<div class="top"><div><span class="rank">' + (i + 1) + '</span><span class="name">' + esc(CORE.nice(s.n)) + ' · ' + esc(CORE.nice(s.mun || s.loc)) + '</span>' +
-        '<div class="addr">' + esc(addr) + '</div>' + more + '</div>' +
-        '<div class="price"><div class="p">' + r.price.toFixed(3) + '</div><div class="u">€ / 升</div></div></div>' +
+        '<div class="top"><div><span class="rank">' + n + '</span><span class="name">' + esc(CORE.nice(s.n)) + ' · ' + esc(CORE.nice(s.mun || s.loc)) + '</span>' +
+        (st.mine.includes(s.id) ? '<span class="tag">⭐</span>' : '') +
+        '<div class="addr">' + esc(addr) + '</div>' + discLine(s) + more + '</div>' + priceBox(s, fuel) + '</div>' +
         '<div class="facts">' + facts +
-        '<div class="fact total" style="grid-column: span 3"><div class="k">实际总花费（加满 + ' + (L.withDest ? '绕路' : '路上') + '油费）</div><div class="v">' + eur(r.total) + '</div></div>' +
+        '<div class="fact total" style="grid-column: span 3"><div class="k">实际总花费（加满 + ' + (L.withDest ? '绕路' : '路上') + '油费，已减折扣）</div><div class="v">' + eur(r.total) + '</div></div>' +
         '</div>' +
-        '<div class="hours ' + r.open.cls + '">' + r.open.text + '</div>' + nav + '</div>';
+        '<div class="hours ' + r.open.cls + '">' + r.open.text + '</div>' + nav + tools(s) + '</div>';
     }).join('') + (L.withDest ? '<div class="note" style="text-align:center">Waze 的链接只能设一个目的地，没法自动加中途站：先点 ①，加完油再点 ②。</div>' : '');
-    out.querySelectorAll('.copy').forEach((b) => b.addEventListener('click', () => copy(b)));
   }
 
   async function copy(b) {
@@ -663,7 +827,7 @@ if (typeof module !== 'undefined') module.exports = CORE;
   const eur = (v) => v.toFixed(2).replace('.', ',') + ' €';
   function esc(t) { return String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
 
-  paintFuel(); paintMode(); showPicked('to'); if (!fromHash()) readCar(true);
+  paintFuel(); paintMode(); showPicked('to'); paintMine();
 })();
 </script>
 </body>
