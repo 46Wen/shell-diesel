@@ -60,17 +60,61 @@ def by_product(agent):
     return {'Fecha': fecha, 'ListaEESSPrecio': list(rows.values())}
 
 
+GEOPORTAL = 'https://geoportalgasolineras.es/geoportal/rest/busquedaEstaciones'
+
+
+def geoportal(agent):
+    """
+    The same data from the Geoportal's own search (the map at geoportalgasolineras.es): Shell stations selling to the
+    public, one query per diesel, turned into the REST service's rows so main() reads them the same way.
+    """
+    rows, stamps = {}, []
+    for pid, field in PRODUCTS.items():
+        body = json.dumps({
+            'tipoEstacion': 'EESS', 'idProvincia': None, 'idMunicipio': None, 'idProducto': int(pid), 'rotulo': 'SHELL',
+            'eessEconomicas': False, 'conPlanesDescuento': False, 'horarioInicial': '', 'horarioFinal': '', 'calle': '',
+            'numero': '', 'codPostal': '', 'tipoVenta': 'P', 'tipoServicio': None, 'idOperador': None, 'nombrePlan': '',
+            'idTipoDestinatario': None, 'x0': '', 'y0': '', 'x1': '', 'y1': ''}).encode('utf-8')
+        req = urllib.request.Request(GEOPORTAL, data=body, headers={
+            'Content-Type': 'application/json; charset=UTF-8', 'Accept': 'application/json', 'User-Agent': agent})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            raw = json.loads(r.read().decode('utf-8'))
+        for x in raw.get('estaciones') or []:
+            e = x.get('estacion') or {}
+            if e.get('id') is None or x.get('precio') is None:
+                continue
+            row = rows.setdefault(str(e['id']), {
+                'IDEESS': str(e['id']), 'Rótulo': e.get('rotulo') or '', 'Dirección': e.get('direccion') or '',
+                'C.P.': e.get('codPostal') or '', 'Localidad': (e.get('localidad') or '').strip(),
+                'Municipio': e.get('municipio') or '', 'Provincia': e.get('provincia') or '', 'Horario': e.get('horario') or '',
+                'Latitud': str(e.get('coordenadaY_dec', '')), 'Longitud (WGS84)': str(e.get('coordenadaX_dec', ''))})
+            row[field] = str(x['precio'])
+            try:
+                stamps.append(time.strptime('%s %s' % (e.get('fechaPvp'), e.get('horaPvp')), '%d/%m/%Y %H:%M'))
+            except (TypeError, ValueError):
+                pass
+    if len(rows) < 50:
+        raise ValueError('Geoportal: only %d stations' % len(rows))
+    fecha = time.strftime('%d/%m/%Y %H:%M:%S', max(stamps)) if stamps else None
+    return {'Fecha': fecha, 'ListaEESSPrecio': list(rows.values())}
+
+
 def fetch():
-    """The full list; when the service answers with errors (503 for days in December 2026), other ways in turn."""
-    ways = [(n, a) for a in AGENTS for n in ('full', 'by product')]
+    """
+    The ministry's REST service; when it answers with errors (503 for everyone from 2 December 2026), the Geoportal's
+    own search, then the REST service's per-product queries and another User-Agent.
+    """
+    ways = [('full', AGENTS[0]), ('geoportal', AGENTS[0]), ('by product', AGENTS[0]),
+            ('full', AGENTS[1]), ('geoportal', AGENTS[1])]
+    do = {'full': lambda a: get(URL, a), 'geoportal': geoportal, 'by product': by_product}
     last = None
     for attempt in range(3):
         for name, agent in ways:
             try:
-                raw = get(URL, agent) if name == 'full' else by_product(agent)
+                raw = do[name](agent)
                 print('downloaded (%s, agent %d, try %d)' % (name, AGENTS.index(agent) + 1, attempt + 1))
                 return raw
-            except Exception as e:  # the service is sometimes unavailable (503)
+            except Exception as e:  # the services are sometimes unavailable (503)
                 last = e
                 print('%s, agent %d: %s' % (name, AGENTS.index(agent) + 1, e))
                 time.sleep(5)
